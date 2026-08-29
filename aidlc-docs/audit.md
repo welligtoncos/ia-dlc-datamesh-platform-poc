@@ -574,3 +574,11 @@ Na Etapa 8, os grants do Glue dizem \"dados R/W nas camadas\" e \"sem DROP de sc
 **Context**: Post-workflow README fix for LF test path.
 
 ---
+
+## README — runbook alinhado ao código
+**Timestamp**: 2026-08-29T17:46:00Z
+**User Input**: "isso quero fazer o readme igual ao que mandei."
+**AI Response**: "Slimmed README Como trabalhar to the supported single-account path. Replaced Outra conta / Multi-conta walkthroughs with a Fora de escopo paragraph. Clarified LF vs P1 trust negatives, DATASETS in mesh_job.py for new tables, and verify.ps1 scope. Did not change Terraform, apply, destroy, or Projeto 1."
+**Context**: Post-workflow README alignment after viability review.
+
+---
