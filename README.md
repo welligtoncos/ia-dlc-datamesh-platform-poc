@@ -1,74 +1,25 @@
 # Plataforma Data Mesh (POC) — Projeto 2
 
-## O que é isto
+> **Para que serve:** POC que prova **governança de acesso a dados em camadas** — quem tem grant
+> lê, quem não tem é **bloqueado pelo Lake Formation** (não só pelo IAM). Esta é a metade
+> **plataforma**; a metade **identidade** vive no Projeto 1 (`ia-dlc-infra-role-datamesh-poc`).
+> Os dois juntos formam o mesh.
 
-Uma **prova de conceito de Data Mesh** numa única conta AWS. O objetivo não é ter dados úteis —
-é provar que dá para **servir dados em camadas com governança de acesso**: quem tem permissão lê,
-quem não tem é **bloqueado pelo Lake Formation** (não só pelo IAM).
+Provisiona a malha de dados (S3, Glue catalog, Glue Job, Athena, Lake Formation mínimo) na conta `082846230365`, região `sa-east-1`.
 
-Isto é a metade **plataforma** da solução. A outra metade (identidade) vive no **Projeto 1**
-(`ia-dlc-infra-role-datamesh-poc`). Os dois juntos formam o mesh; separados, não funcionam.
+**Não cria IAM.** Consome roles do Projeto 1 (`ia-dlc-infra-role-datamesh-poc`).
 
-| | Projeto 1 (identidade) | Projeto 2 (este — plataforma) |
-|---|---|---|
-| Cria | Roles e policies IAM | Buckets, catálogo, job, Athena, grants LF |
-| Responde | "quem pode assumir o quê" | "onde o dado mora e quem pode lê-lo" |
-| **Não** cria | Buckets, dados, LF | IAM (nenhum `aws_iam_role`) |
-| Consome | — | Os ARNs das roles do Projeto 1 |
-
-Conta `082846230365`, região `sa-east-1`. Camadas: `sor` / `sot` / `spec` (nunca bronze/silver/gold).
-
-## Como funciona (o fluxo do dado)
-
-```
-PRODUTOR                 PLATAFORMA (este repo)          CONSUMIDOR
-                                                          (Analista)
- CSV no sor  ──job──▶  [SOT: tudo]  ──job──▶  [SPEC: recorte]  ◀── Athena SELECT
-                            catálogo Glue + S3                     (assume analytics-role)
-                                   ▲
-                                   │  GOVERNANÇA: Lake Formation
-                                   │  "esse principal tem grant nesta tabela?"
-                                   │  sim → lê   |   não → negado
-```
-
-- **SOR** (Source of Record) — dado cru, como chegou (CSV).
-- **SOT** (Source of Truth) — dado tratado, todas as linhas, em Parquet.
-- **SPEC** (Specialization) — recorte pronto para consumo (`transactions` = `CONFIRMED`; `customers` = `ACTIVE`).
-
-## Quem é quem (papéis)
-
-| Papel | Quem, nesta POC | O que faz |
-|-------|-----------------|-----------|
-| **Engenheiro / Admin** | `yasmin-eng` (Data Lake Admin) | `apply`/`destroy`, roda o job, gerencia governança LF |
-| **Produtor** | Projeto 1 + Glue Job | Põe o CSV no `sor` e materializa `sot`/`spec` |
-| **Governança** | Data Lake Admin | Registra locations e concede grants LF às roles |
-| **Consumidor (Analista)** | User listado em `analytics_principal_arns` (Projeto 1) | **Assume** a `analytics-role` e consulta via Athena — só leitura |
-| **Não-consumidor** (teste) | `datamesh-poc-lf-deny` | Tem IAM de consulta mas **nenhum** grant LF — deve tomar deny |
-
-> **O admin não testa consumo.** Ser Data Lake Admin **não** dá leitura de dados — para consultar,
-> assuma a `analytics-role`. Consultar como admin não valida a governança.
-
-## As duas travas de acesso (o que faz ser "governado")
-
-Todo acesso ao dado passa por **dois porteiros em sequência**, e ambos precisam dizer sim:
-
-1. **IAM** (Projeto 1) — "você pode *chamar* a API do Athena/Glue/S3?"
-2. **Lake Formation** (este repo) — "você tem *grant* nesta tabela específica?"
-
-É a segunda trava que diferencia um mesh de um data lake comum: mesmo quem tem acesso ao S3 não lê
-o dado sem grant LF. Por isso a conta precisa estar em modo **deny-por-padrão** (ver pré-req 4).
-
----
+Unidade: `u1-data-platform`. Camadas: `sor` / `sot` / `spec` (nunca bronze/silver/gold).
 
 ## Pré-requisitos
 
-1. **Projeto 1 já aplicado** (mesmos nomes/conta/região) — as roles precisam existir antes.
+1. Projeto 1 **já aplicado** (mesmos nomes/conta/região).
 2. Terraform `>= 1.7.5`.
 3. Credenciais AWS na default chain (`AWS_PROFILE` / env). Sem variável `aws_profile`.
-4. **Configurar o Lake Formation da conta** (uma vez, manual — este stack **não** gerencia settings):
+4. **Configurar o Lake Formation da conta** (uma vez, manual — este stack não gerencia settings):
    - registrar o principal do apply como **Data Lake Admin**;
    - **remover `IAM_ALLOWED_PRINCIPALS`** dos `CreateDatabase/CreateTableDefaultPermissions`
-     — senão a governança fica desligada e o teste de deny não prova nada.
+     (senão a governança fica desligada e o teste de deny não prova nada).
 
 ```powershell
    # settings.json (nao commitar; troque <voce> pelo seu user/role):
@@ -90,37 +41,29 @@ o dado sem grant LF. Por isso a conta precisa estar em modo **deny-por-padrão**
 | Glue role | `arn:aws:iam::082846230365:role/datamesh-poc-dev-glue-role` |
 | Analytics role | `arn:aws:iam::082846230365:role/datamesh-poc-dev-analytics-role` |
 
-Detalhe do contrato entre projetos: `aidlc-docs/construction/shared-infrastructure.md`.
+Detalhe: `aidlc-docs/construction/shared-infrastructure.md`.
 
----
+## Como trabalhar
 
-## Rotina de uma sessão (o caminho feliz)
+Dois repositórios, **uma conta** (`082846230365`). **Projeto 1** = quem pode assumir as roles. **Projeto 2** (este) = malha, catálogo, job, grants LF.
 
-```powershell
-# 1. Projeto 1 aplicado? roles existem?
-aws iam get-role --role-name datamesh-poc-dev-analytics-role --query "Role.Arn"
+Modo suportado: Projeto 1 aplicado → settings LF manuais → `apply` deste repo → job → assume Analytics → query no workgroup `datamesh-poc-dev`.
 
-# 2. Lake Formation pronto? (admin + defaults vazios — pre-req 4)
-aws lakeformation get-data-lake-settings --region sa-east-1
+| Papel | Quem | O que faz |
+|-------|------|-----------|
+| Engenheiro (P1) | User/role **Data Lake Admin** (nesta conta: ex. `yasmin-eng`) | `apply` / `destroy` deste repo; `start-job-run` |
+| Analista (P2) | User no `analytics_principal_arns` do Projeto 1 | **Assume** `datamesh-poc-dev-analytics-role` e consulta Athena |
+| Glue Job | Role do Projeto 1 | Materializa `sor` → `sot` → `spec` |
+| Não-consumidor (LF) | Identidade **com** IAM de consulta e **sem** grant LF (ex. `datamesh-poc-lf-deny`) | Mesma query da US-5 → deny de **Lake Formation** |
+| Fora do trust (P1) | ARN **fora** de `analytics_principal_arns` | Não assume a role Analytics (teste do Projeto 1, não deste repo) |
 
-# 3. aplicar a malha
-Copy-Item example.tfvars terraform.tfvars      # conferir os ARNs dentro
-terraform init; terraform fmt; terraform validate; terraform plan; terraform apply
+`yasmin-eng` e `datamesh-poc-lf-deny` são exemplos desta conta, não recursos deste Terraform.
 
-# 4. rodar o pipeline sor -> sot -> spec
-aws glue start-job-run --job-name datamesh-poc-dev-mesh-job --region sa-east-1
+**Não** crie tabela no Glue/Athena console. Schema e partições `dt` só no Terraform. Job não cria database/tabela/partição.
 
-# 5. validar (secoes Consultar + Teste de governanca)
-# 6. ao terminar: terraform destroy (este repo; roles do P1 permanecem)
-```
+### Catálogo (onde olhar)
 
-`plan`/`apply` **sem** `-var-file=` (`terraform.tfvars` carrega automático). Não commite
-`terraform.tfvars` nem o state.
-
-## Onde olhar o catálogo
-
-A **camada é o database**; a **tabela é o dataset**. Não existe `datamesh-poc-dev-customers` —
-`customers` é uma *tabela* dentro de cada database de camada.
+A **camada** é o database. A **tabela** é o dataset. Não existe `datamesh-poc-dev-customers`.
 
 | Database | Uso | Tabelas |
 |----------|-----|---------|
@@ -128,97 +71,98 @@ A **camada é o database**; a **tabela é o dataset**. Não existe `datamesh-poc
 | `datamesh-poc-dev-sot` | Parquet (todas as linhas) | `transactions`, `customers` |
 | `datamesh-poc-dev-spec` | Parquet (recorte) | `transactions` = `CONFIRMED`; `customers` = `ACTIVE` |
 
-Console (`sa-east-1`): Glue → Databases → escolha a camada → Tables. Athena: workgroup
-`datamesh-poc-dev`, data source `AwsDataCatalog`, database da camada.
+Console: região **`sa-east-1`**. Glue → Databases → um dos três acima → Tables. Lake Formation → Data catalog → **Databases** (não procure um database com o nome da tabela). Athena: workgroup **`datamesh-poc-dev`**, data source `AwsDataCatalog`, escolha o database da camada.
 
-> Logado como Não-consumidor, o catálogo **some** (LF nega DESCRIBE). Isso é o esperado, não é bug.
+Logado como Não-consumidor (LF) o catálogo **some** (LF nega DESCRIBE). Isso é esperado. Use o admin + assume Analytics para ver e consultar.
 
-## Consultar (US-5)
+### Consultar (US-5)
 
-1. Entre como o user da P2 (ou `yasmin-eng`, se estiver no trust do Projeto 1).
-2. **Switch role → `datamesh-poc-dev-analytics-role`** (o consumo é pela role, não pela sua identidade).
+1. Entre como o user da P2 (ou o engenheiro, se o ARN estiver no trust do Projeto 1).
+2. Switch role → `datamesh-poc-dev-analytics-role`.
 3. Athena, `sa-east-1`, workgroup `datamesh-poc-dev`.
-4. Consulte pelo database da **camada**:
+4. SQL (database da **camada**, não um database com o nome da tabela):
 
 ```sql
-SELECT * FROM "datamesh-poc-dev-spec"."transactions" LIMIT 10;
 SELECT * FROM "datamesh-poc-dev-spec"."customers" LIMIT 10;
+SELECT * FROM "datamesh-poc-dev-spec"."transactions" LIMIT 10;
 ```
 
-O workgroup grava resultados só em `datamesh-poc-dev-athena-results` (não use `primary`).
+O workgroup grava resultados só em `datamesh-poc-dev-athena-results`. Não use `primary` nem “Athena managed results”.
 
-> Os grants LF estão nas **roles** (Glue + Analytics), não em users. O `s3.tf` também dá bucket
-> policy de leitura à service-linked role do LF (`AWSServiceRoleForLakeFormationDataAccess`) —
-> sem isso a query falha com 403 mesmo com os grants certos.
+Grant LF já está nas **roles** (Glue + Analytics), não no user. Não dê grant ao engenheiro neste stack. Athena lê S3 via role de serviço do LF; este repo coloca **bucket policy** permitindo `ListBucket`/`GetObject` nessa role (`s3.tf`). Sem isso a query falha com 403 na `AWSServiceRoleForLakeFormationDataAccess`.
 
-## Teste de governança (US-4) — o que prova o mesh
+### Nova tabela ou mais dado
 
-A mesma query, duas identidades, resultados opostos:
+- **Dado na tabela existente:** CSV no prefixo `s3://datamesh-poc-dev-sor/<tabela>/dt=2026-08-01|02/` (colunas iguais; `event_ts` nesses `dt`) → `start-job-run`. Não invente `dt` nova.
+- **Tabela nova:** Terraform (catálogo + partições + seed + grants LF) **e** a entrada em `DATASETS` em `scripts/mesh_job.py`. Depois `apply` e rode o job. Sem o Python o catálogo aparece e o job ignora a tabela.
 
-- **Com a `analytics-role`** (grant LF) → **lê** os dados. ✅ controle positivo.
-- **Com o `datamesh-poc-lf-deny`** (IAM de consulta, mas **sem** grant LF) → **negado** por Lake
-  Formation (`Insufficient Lake Formation permission(s): Required Describe`). ✅ controle negativo.
+### Governança
 
-Esse contraste **é** a prova de governança. Se o não-consumidor conseguir ler, a conta ainda está
-com `IAM_ALLOWED_PRINCIPALS` ativo — revise o pré-req 4.
+IAM (Projeto 1) = pode chamar a API. LF (este repo) = pode ver o dado. Os dois precisam ser verdadeiros para a P2. Settings da conta: admin + defaults **vazios** (pré-req 4). Não recrie IAM aqui.
 
-> Um user **sem policy** só prova deny de **IAM**, não de LF. O não-consumidor precisa *poder*
-> chamar as APIs (policy de Athena/Glue/`GetDataAccess`) e *não ter* grant LF.
+Não-consumidor **LF** (US-4 deste repo) ≠ identidade fora do trust (Projeto 1). User sem policy IAM só prova deny de IAM.
 
-## Adicionar dado ou tabela
+### Fora de escopo
 
-- **Mais dado numa tabela existente:** CSV em `s3://datamesh-poc-dev-sor/<tabela>/dt=2026-08-01|02/`
-  (mesmas colunas; `event_ts` nesses `dt`) → `start-job-run`. Não invente `dt` nova.
-- **Tabela nova:** altere o Terraform (catálogo + partições + seed + grants LF + lógica do job) e
-  `apply`; depois rode o job. Nunca crie tabela pelo console — schema é IaC-owned.
+Multi-conta **não é objetivo** deste repo (nem do Projeto 1). Validations e a SLR do LF estão fixas em `082846230365`. Trocar o account-id no `example.tfvars` **não** aplica em outra conta. Consumidor na conta B lendo o `spec` da conta A exigiria share LF/RAM, resource link e trust cruzado — isso **não existe** nestes repositórios. Trabalhe como **uma conta** (seções acima).
+
+## Apply (PowerShell)
+
+```powershell
+Copy-Item example.tfvars terraform.tfvars
+terraform init
+terraform fmt
+terraform validate
+terraform plan
+terraform apply
+```
+
+`plan` / `apply` **sem** `-var-file=` (`terraform.tfvars` é carregado automaticamente). Não commite `terraform.tfvars` nem o state.
 
 ## Job (US-3)
 
-O `apply` publica o seed no `sor` e o script em `s3://datamesh-poc-dev-sor/scripts/mesh_job.py`.
-O job lê o CSV, grava Parquet no `sot` (todas as linhas) e no `spec` (recorte). Escreve só nos
-prefixos `dt` já declarados, por **path S3** — não cria schema/partição nem chama `DeleteObject`.
-Logs: `/aws-glue/*`.
+O apply publica o seed em `sor` e o script em `s3://datamesh-poc-dev-sor/scripts/mesh_job.py`.
+
+```powershell
+aws glue start-job-run --job-name datamesh-poc-dev-mesh-job --region sa-east-1
+```
+
+O job lê CSV no `sor`, grava Parquet no `sot` (todas as linhas) e no `spec` (`transactions`: `status = CONFIRMED`; `customers`: `status = ACTIVE`). Escreve só nos prefixos `dt` já declarados no catálogo. Não cria schema/partição. Não chama `DeleteObject` (overwrite = `PutObject` em `data.parquet`).
+
+Logs: prefixo nativo `/aws-glue/*`.
+
+## Athena (US-5)
+
+Ver **Como trabalhar → Consultar**. Role Analytics, workgroup `datamesh-poc-dev`, database da camada (`…-sor` / `…-sot` / `…-spec`).
+
+## Teste de governança (US-4)
+
+O Não-consumidor **LF** precisa **poder** chamar as APIs pelo IAM, mas **não** ter grant no Lake Formation.
+Um usuário sem policy só prova deny de IAM, não de LF. Identidade fora de `analytics_principal_arns` prova o trust do Projeto 1, não este teste.
+
+1. Criar user de teste + policy de consulta (Athena/Glue/GetDataAccess), sem nenhum grant LF.
+2. Configurar um profile AWS para ele.
+3. Rodar a mesma query da US-5 com esse profile → deve falhar com erro de
+   **Lake Formation / insufficient permissions**.
+
+Se a query retornar dados, a governança está desligada — verifique o passo 4 dos pré-requisitos.
+
+## Verificações
+
+```powershell
+.\tests\verify.ps1
+```
+
+Só `terraform fmt -check` e `terraform validate` (precisa de `terraform init` antes). US-4, US-5 e US-7 são manuais: `tests/checklist.md`.
 
 ## Destroy (US-7)
 
 ```powershell
 terraform destroy
 ```
-Remove só recursos **deste** state (buckets com `force_destroy`). As roles do Projeto 1
-**permanecem** — prova o isolamento entre os projetos. Não use o destroy do Projeto 1 para apagar
-buckets.
 
----
-
-## Replicar em outra conta (malhas isoladas)
-
-O **modelo** (identidade num repo, malha no outro) serve em qualquer conta, mas o código **não** é
-multi-conta pronto: validations e a SLR do LF assumem `082846230365`. Em cada conta nova: clonar os
-dois projetos, aplicar o Projeto 1, configurar o LF **daquela** conta, ajustar os ARNs no
-`terraform.tfvars`, generalizar a validation de account-id, e aplicar. Isso gera **malhas isoladas**
-(uma POC por conta) — não um consumidor na conta B lendo o `spec` da conta A.
-
-## Multi-conta de verdade (o que esta POC ainda NÃO faz)
-
-Para um analista na **conta B** ler tabelas da **conta A**, faltaria código que não existe aqui:
-
-1. Share Lake Formation / RAM da tabela (ou LF-tag) de A para B.
-2. Grant LF **em A** para `arn:aws:iam::CONTA-B:role/<analytics-de-B>`.
-3. Na B: **resource link** Glue apontando para A + grant local no link.
-4. Trust IAM cruzado no Projeto 1 (hoje só mesma conta; account-id fixo).
-5. Query no workgroup **da B**, resultados no bucket **da B**.
-6. Settings LF vazios em A **e** B. No destroy: revogar o share **antes** de apagar tabelas.
-
-Ordem: identidade A → malha A → share → links na B → query na B. Não precisa (no 1º recorte): SSO,
-CMK, crawler, EventBridge. Enquanto share + resource link não existirem, trate como single-account.
-
-## Verificações
-
-```powershell
-.\tests\verify.ps1                  # fmt + validate
-```
-Checklist manual (Não-consumidor, Não-escritor, destroy): `tests/checklist.md`.
+Remove só recursos **deste** state (buckets com `force_destroy`). As roles do Projeto 1 **permanecem**. Não rode o destroy do Projeto 1 para apagar buckets.
 
 ## Extensões AI-DLC
 
-Security Baseline, Resiliency Baseline e PBT: **desabilitadas** (decisão de POC).
+Security Baseline, Resiliency Baseline e PBT: desabilitadas.
